@@ -474,7 +474,15 @@ journalctl() { printf '%s\n' "$@"; }
 require_app_exists() { :; }
 mkdir -p "${APPS_CONFIG_DIR}/lg"; printf 'APP_NAME="lg"\n' > "${APPS_CONFIG_DIR}/lg/metadata.conf"
 check "logs: default 50"      "1" "$(cmd_logs lg | grep -c '^50$')"
-check "logs: lines"           "20|--follow" "$(cmd_logs lg 20 -f | grep -A1 '^-n$' | tail -n 1)|$(cmd_logs lg 20 -f | tail -n 1)"
+check "logs: lines"           "20|1" "$(cmd_logs lg 20 -f | grep -A1 '^-n$' | tail -n 1)|$(cmd_logs lg 20 -f | grep -c '^--follow$')"
+check "logs: grep with -f keeps -n" "1" "$(cmd_logs lg 5 -g x -f | grep -c '^-n$')"
+# journalctl -n with --grep prints newest first: a search takes the last
+# lines with tail, oldest first, and does not pass -n
+journalctl() { case "$*" in *--grep=*) printf 'l1\nl2\nl3\nl4\n' ;; *) printf '%s\n' "$@" ;; esac; }
+check "logs: grep, tail, order" "l3 l4" "$(cmd_logs lg 2 --grep x | tr '\n' ' ' | sed 's/ $//')"
+journalctl() { local a; for a in "$@"; do [[ "${a}" != "-n" ]] || { echo HAS-N; return; }; done; echo NO-N; }
+check "logs: grep without -n" "NO-N" "$(cmd_logs lg 2 --grep x)"
+journalctl() { printf '%s\n' "$@"; }
 check "logs: since, no -n"    "--since=1h ago|0" "$(cmd_logs lg --since '1h ago' | grep '^--since')|$(cmd_logs lg --since '1h ago' | grep -c '^-n$')"
 check "logs: grep as one arg" "--grep=a|b" "$(cmd_logs lg --grep 'a|b' | grep '^--grep')"
 check "logs: bad option"      "DIE" "$( (cmd_logs lg --bogus) | cut -c1-3)"

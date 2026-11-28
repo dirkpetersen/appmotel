@@ -4432,15 +4432,23 @@ cmd_logs() {
   # journalctl's own: -n then counts matching lines. Values are passed as
   # --opt=VALUE so they cannot be read as other options.
   local -a journal_args=(--user --no-pager "${unit_args[@]}")
+  local limit=""
   if [[ -n "${lines}" ]]; then
-    journal_args+=(-n "${lines}")
+    limit="${lines}"
   elif [[ -z "${since}" ]]; then
-    journal_args+=(-n 50)
+    limit=50
   fi
   [[ -z "${since}" ]] || journal_args+=("--since=${since}")
   [[ -z "${pattern}" ]] || journal_args+=("--grep=${pattern}")
   [[ "${follow}" == "false" ]] || journal_args+=(--follow)
 
+  # journalctl prints -n together with --grep newest first (systemd 259),
+  # so a search without --follow takes the last lines with tail instead.
+  if [[ -n "${pattern}" && "${follow}" == "false" && -n "${limit}" ]]; then
+    journalctl "${journal_args[@]}" | tail -n "${limit}"
+    return
+  fi
+  [[ -z "${limit}" ]] || journal_args+=(-n "${limit}")
   journalctl "${journal_args[@]}"
 }
 
