@@ -682,20 +682,27 @@ EOF
 #   (journalctl) through a read ACL on /var/log/journal, the same way systemd
 #   does it for adm and wheel. A group cannot be put inside systemd-journal,
 #   so an ACL is what makes later group members work without more steps.
+#   The user appmotel gets the same ACL: it is a system user (useradd
+#   --system, uid below 1000), and journald writes the logs of a system
+#   user's user services into the system journal, not into a user-<uid>
+#   journal. Without it, `appmo logs` and the auto-debug error scan read
+#   nothing for apps that are not isolated (isolated app users have uids
+#   from 1000 and their own journal files).
 #   Needs a persistent journal; with a volatile one the ACL is skipped.
 # -----------------------------------------------------------------------------
 install_journal_access() {
   if [[ ! -d /var/log/journal ]]; then
-    log_msg "WARN" "/var/log/journal missing (volatile journal): appmotel-ops cannot read the journal. Run 'mkdir /var/log/journal; systemctl restart systemd-journald', then re-run install.sh"
+    log_msg "WARN" "/var/log/journal missing (volatile journal): appmotel-ops and ${APPMOTEL_USER} cannot read the journal, so 'appmo logs' fails for apps that are not isolated. Run 'mkdir /var/log/journal; systemctl restart systemd-journald', then re-run install.sh"
     return 0
   fi
-  cat > /etc/tmpfiles.d/appmotel-journal.conf <<'EOF'
+  cat > /etc/tmpfiles.d/appmotel-journal.conf <<EOF
 # Installed by Appmotel install.sh - overwritten on reinstall.
-# appmotel-ops may read the system journal (journalctl).
-A+ /var/log/journal - - - - d:group:appmotel-ops:r-X,group:appmotel-ops:r-X
+# appmotel-ops may read the system journal (journalctl). So may
+# ${APPMOTEL_USER}: a system user's user services log into the system journal.
+A+ /var/log/journal - - - - d:group:appmotel-ops:r-X,group:appmotel-ops:r-X,d:user:${APPMOTEL_USER}:r-X,user:${APPMOTEL_USER}:r-X
 EOF
   systemd-tmpfiles --create /etc/tmpfiles.d/appmotel-journal.conf
-  log_msg "INFO" "Group appmotel-ops may read the system journal (/etc/tmpfiles.d/appmotel-journal.conf)"
+  log_msg "INFO" "Group appmotel-ops and user ${APPMOTEL_USER} may read the system journal (/etc/tmpfiles.d/appmotel-journal.conf)"
 }
 
 # -----------------------------------------------------------------------------
