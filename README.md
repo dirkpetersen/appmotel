@@ -69,7 +69,7 @@ Read **[Isolated Apps](docs/ISOLATED-APPS.md)** before you use it: it explains w
 ## Quick Start
 
 ### Prerequisites
-- Ubuntu 24.04 LTS (or similar Linux distribution)
+- Ubuntu 26.04 LTS (or similar Linux distribution)
 - Root access for initial setup
 - Domain name with DNS configured (see [DNS Configuration](#dns-configuration) below)
 
