@@ -196,6 +196,7 @@ appmo logs myapp
 appmo add <app-name> <url|user/repo> [branch] # Deploy a new app
 appmo add <app-name> <github-tree-url>        # Deploy from subfolder
 appmo add --isolated <app-name> <url>         # Deploy as its own Linux user a-<app-name>
+appmo deploy-key <app-name> [url]             # Read-only SSH key for a private repo (see below)
 appmo isolate <app-name>                      # Move an existing app to its own user
 appmo remove <app-name>                       # Remove an app (alias: rm)
 appmo list                                    # List all apps (alias: ls)
@@ -241,6 +242,24 @@ appmo self-update                             # Update appmo CLI, Traefik, and c
 `appmo rollback` restores the newest backup of a different commit, which is the version from before the last update. It brings back both the code and the `.env` from that time, and reinstalls the dependencies. It backs up the current state first, so `appmo restore <app> <id>` can undo it (`appmo backups` marks that backup "state before a rollback"; a second `appmo rollback` skips it and goes one version further back). It then **pins** the app: autopull leaves it alone, because it would otherwise deploy the bad commit again within two minutes. The app is pinned even if the restore fails, so that autopull does not deploy over a half-restored app. `appmo unpin` (next autopull) or `appmo update` (now) follows the branch again. `appmo status` shows the pin; `appmo isolate` refuses a pinned app, because the isolated copy is deployed from the branch.
 
 `appmo backup-verify` restores nothing. It checks that the code archive reads to the end, extracts to an intact git repository (`git fsck`) of the recorded commit, that the settings parse, and that the unit files and the Traefik route are in the backup.
+
+### Private Repositories (Deploy Keys)
+
+A private repo needs credentials to clone and to pull every two minutes. Give each app its own **deploy key**: an SSH key that can read only that one repo. Do not give appmotel a personal key, which could read every repo of that account.
+
+```bash
+appmo deploy-key mywiki https://github.com/myorg/mywiki   # 1. creates the key, prints it
+# 2. add the printed key on GitHub: repo > Settings > Deploy keys,
+#    leave "Allow write access" unchecked (or: gh repo deploy-key add)
+appmo deploy-key mywiki https://github.com/myorg/mywiki   # 3. checks access
+appmo add mywiki https://github.com/myorg/mywiki          # 4. clones with the key
+```
+
+For an app that is already deployed, steps 1-3 are enough: `appmo deploy-key <app-name>` (no URL) switches the app to SSH once the key works, and autopull keeps pulling with it.
+
+- The key is `~/.ssh/deploy_<app-name>` of the user the app runs as (appmotel, or `a-<app-name>` for isolated apps). The repo's own git config (`core.sshCommand`) uses only this key.
+- GitLab and other hosts work the same way (`https://host/group/repo`).
+- `appmo remove` deletes the key. Remove it from the repo's deploy keys too.
 
 ### Application Requirements
 

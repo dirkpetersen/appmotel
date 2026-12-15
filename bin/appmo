@@ -578,6 +578,7 @@ Commands:
   restore <app-name> [backup-id]         Restore an app from backup
   backups <app-name>                     List available backups for an app
   backup-verify <app-name> [backup-id]   Check that a backup can be restored (default: newest)
+  deploy-key <app-name> [url]            Read-only SSH deploy key for a private repo (run before add for a new app)
   self-update                            Update appmo CLI, Traefik, and configs
   skill                                  Install the Appmotel Claude Code skill into ~/.claude/skills/
 
@@ -591,6 +592,7 @@ Examples:
   appmo add myapp https://github.com/user/repo main
   appmo add myapp https://github.com/user/repo/tree/main/apps/myapp
   appmo add --isolated myapp user/repo
+  appmo deploy-key myapp owner/private-repo   # then add the printed key on GitHub, run again, then add
   appmo status myapp
   appmo autopull
   appmo logs myapp 50
@@ -881,14 +883,172 @@ repo_is_public() {
   [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://api.github.com/repos/${slug}" 2>/dev/null)" == "200" ]]
 }
 
-# Give the app user appmotel's GitHub SSH key(s), for private repos only
+# -----------------------------------------------------------------------------
+# Deploy keys: one read-only SSH key per app, registered on that one repo only
+# (GitHub/GitLab "Deploy keys"). Lives in ${APPMO_HOME}/.ssh/deploy_<app>; the
+# repo's own git config (core.sshCommand) pins it, so update, check and
+# autopull use it without knowing about it. cmd_add picks it up when present.
+# -----------------------------------------------------------------------------
+deploy_key_file() {
+  echo "${APPMO_HOME}/.ssh/deploy_$1"
+}
+
+# ssh command that offers only this key (never the agent or ~/.ssh/config keys)
+deploy_key_ssh_command() {
+  echo "ssh -i $1 -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+}
+
+# https://host/owner/repo[.git] or git@host:owner/repo[.git] -> git@host:owner/repo.git
+# Returns 1 for anything else (ports, user@ in https URLs, odd characters):
+# the result lands in git config, metadata.conf and an ssh command line.
+git_ssh_url() {
+  local url="$1" host path
+  if [[ "${url}" =~ ^git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+)$ ]] || \
+     [[ "${url}" =~ ^https://([A-Za-z0-9.-]+)/([A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+)/?$ ]]; then
+    host="${BASH_REMATCH[1]}"
+    path="${BASH_REMATCH[2]%.git}"
+    echo "git@${host}:${path}.git"
+    return 0
+  fi
+  return 1
+}
+
+# Where the owner of the repo adds a deploy key, for the instructions
+deploy_key_settings_url() {
+  local ssh_url="$1"
+  if [[ "${ssh_url}" =~ ^git@github\.com:(.+)\.git$ ]]; then
+    echo "https://github.com/${BASH_REMATCH[1]}/settings/keys/new"
+  elif [[ "${ssh_url}" =~ ^git@([^:]+):(.+)\.git$ ]]; then
+    echo "https://${BASH_REMATCH[1]}/${BASH_REMATCH[2]} -> Settings > Repository > Deploy keys"
+  fi
+}
+
+# Which server a key belongs to, for its title on GitHub. BASE_DOMAIN first:
+# the host name can be a bare "localhost".
+deploy_key_host() {
+  local host="${BASE_DOMAIN:-}"
+  [[ -n "${host}" ]] || host=$(hostname -f 2>/dev/null || hostname)
+  echo "${host}"
+}
+
+# Create the app's deploy key unless it exists. No passphrase: autopull runs
+# unattended. Readable only by the owner (appmotel or the app user).
+ensure_deploy_key() {
+  local key
+  key=$(deploy_key_file "$1")
+  if [[ ! -f "${key}" ]]; then
+    (umask 077 && mkdir -p "$(dirname "${key}")") || return 1
+    ssh-keygen -q -t ed25519 -N "" -C "appmotel-deploy-$1@$(deploy_key_host)" -f "${key}" </dev/null || return 1
+    log_msg "INFO" "Created deploy key ${key}"
+  fi
+  chmod 600 "${key}"
+}
+
+# -----------------------------------------------------------------------------
+# Function: cmd_deploy_key
+# Description: Give an app read-only access to its private repo with its own
+#   SSH deploy key instead of appmotel's account-wide key.
+#   First run: creates the key and prints the public half plus where to add it.
+#   Once the key works (git ls-remote): switches an existing app's remote to
+#   SSH and pins the key in the repo; for a new app, tells you to run add.
+# Usage: appmo deploy-key <app-name> [url]   (url only needed for a new app)
+# -----------------------------------------------------------------------------
+cmd_deploy_key() {
+  if [[ $# -lt 1 ]]; then
+    die "Usage: appmo deploy-key <app-name> [url]"
+  fi
+  local app_name="$1" url="${2:-}"
+  validate_app_name "${app_name}"
+
+  local existing=false
+  if app_exists "${app_name}"; then
+    existing=true
+    load_app_metadata "${app_name}"
+    [[ -n "${url}" ]] || url="${GITHUB_URL}"
+  fi
+  [[ -n "${url}" ]] || die "'${app_name}' is not deployed yet: give the repo URL, e.g. appmo deploy-key ${app_name} https://github.com/owner/repo"
+  url="${url%%/tree/*}"
+  if [[ "${url}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    url="https://github.com/${url}"
+  fi
+
+  local ssh_url
+  ssh_url=$(git_ssh_url "${url}") \
+    || die "Cannot use a deploy key with '${url}': expected https://host/owner/repo or git@host:owner/repo"
+
+  ensure_deploy_key "${app_name}" || die "Could not create the deploy key"
+  local key ssh_cmd
+  key=$(deploy_key_file "${app_name}")
+  ssh_cmd=$(deploy_key_ssh_command "${key}")
+
+  log_msg "INFO" "Testing read access to ${ssh_url} with ${key}"
+  if ! GIT_SSH_COMMAND="${ssh_cmd}" GIT_TERMINAL_PROMPT=0 timeout 30 git ls-remote --heads "${ssh_url}" >/dev/null 2>&1; then
+    echo ""
+    echo "The deploy key for '${app_name}' does not have access to ${ssh_url} yet."
+    echo ""
+    echo "1. Add this public key as a deploy key, read-only (leave 'Allow write access' unchecked):"
+    echo "   $(deploy_key_settings_url "${ssh_url}")"
+    echo ""
+    echo "   Title: appmotel ${app_name} ($(deploy_key_host))"
+    echo "   Key:   $(cat "${key}.pub")"
+    echo ""
+    if [[ "${existing}" == "true" ]]; then
+      echo "2. Run again:  appmo deploy-key ${app_name}"
+    else
+      echo "2. Run again:  appmo deploy-key ${app_name} ${url}"
+      echo "3. Then deploy: appmo add ${app_name} ${ssh_url}"
+    fi
+    return 1
+  fi
+  log_msg "INFO" "Deploy key works for ${ssh_url}"
+
+  if [[ "${existing}" != "true" ]]; then
+    log_msg "INFO" "Now deploy: appmo add ${app_name} ${ssh_url}   (add uses this key)"
+    return 0
+  fi
+
+  local repo_dir="${APPS_DATA_DIR}/${app_name}/repo"
+  [[ -d "${repo_dir}/.git" ]] || die "No repository at ${repo_dir}"
+  git -C "${repo_dir}" remote set-url origin "${ssh_url}" || die "Could not set the remote URL"
+  git -C "${repo_dir}" config core.sshCommand "${ssh_cmd}" || die "Could not set core.sshCommand"
+  sed -i "s|^GITHUB_URL=.*|GITHUB_URL=\"${ssh_url}\"|" "${APPS_CONFIG_DIR}/${app_name}/metadata.conf"
+
+  if (cd "${repo_dir}" && GIT_TERMINAL_PROMPT=0 git_with_timeout fetch --quiet origin); then
+    log_msg "INFO" "${app_name} now fetches ${ssh_url} with its deploy key; autopull keeps it updated"
+  else
+    log_msg "WARN" "Remote switched, but a test fetch failed. Check: appmo check ${app_name}"
+  fi
+}
+
+# Delete the app's deploy key. The public half stays registered on the repo
+# until its owner removes it, so say where.
+remove_deploy_key() {
+  local key
+  key=$(deploy_key_file "$1")
+  [[ -f "${key}" ]] || return 0
+  rm -f "${key}" "${key}.pub"
+  log_msg "INFO" "Deleted deploy key ${key}; also remove it from the repo's deploy keys"
+}
+
+# Give the app user appmotel's GitHub SSH key(s), for private repos only.
+# An app with its own deploy key gets only that key: appmotel's key reads
+# every repo of its account, the deploy key only this one.
 copy_ssh_keys_to_app() {
   local app_name="$1"
   local key copied=0
   local -a keys=()
-  mapfile -t keys < <(ssh -G github.com 2>/dev/null | awk '/^identityfile /{print $2}' | sed "s|^~|${HOME}|")
+  local deploy_key
+  deploy_key=$(deploy_key_file "${app_name}")
 
   as_app_user "${app_name}" bash -c 'umask 077 && mkdir -p ~/.ssh'
+  if [[ -f "${deploy_key}" ]]; then
+    # Same file name in the app user's home: appmo add (app role) finds it there
+    as_app_user "${app_name}" bash -c 'umask 077 && cat > ~/.ssh/"$1"' _ "$(basename "${deploy_key}")" < "${deploy_key}"
+    as_app_user "${app_name}" bash -c 'umask 077 && cat > ~/.ssh/"$1"' _ "$(basename "${deploy_key}").pub" < "${deploy_key}.pub"
+    log_msg "INFO" "${app_name}: copied its deploy key to ${APP_USER_PREFIX}${app_name} (private repo)"
+  else
+    mapfile -t keys < <(ssh -G github.com 2>/dev/null | awk '/^identityfile /{print $2}' | sed "s|^~|${HOME}|")
+  fi
   for key in "${keys[@]:-}"; do
     [[ -n "${key}" ]] && [[ -f "${key}" ]] || continue
     local name
@@ -905,7 +1065,9 @@ copy_ssh_keys_to_app() {
   { ssh-keygen -F github.com 2>/dev/null | grep -v '^#' || ssh-keyscan -t ed25519,rsa github.com 2>/dev/null; } \
     | as_app_user "${app_name}" bash -c 'umask 077 && cat >> ~/.ssh/known_hosts'
 
-  if [[ ${copied} -eq 0 ]]; then
+  if [[ -f "${deploy_key}" ]]; then
+    :
+  elif [[ ${copied} -eq 0 ]]; then
     log_msg "WARN" "${app_name}: no SSH key of appmotel found to copy; private repo clone may fail"
   else
     log_msg "INFO" "${app_name}: copied ${copied} GitHub SSH key(s) to ${APP_USER_PREFIX}${app_name} (private repo)"
@@ -1110,6 +1272,8 @@ remove_isolated() {
   sudo -n /usr/local/bin/appmotel-user delete "${app_name}" || die "Could not delete user ${APP_USER_PREFIX}${app_name}"
   rm -f "${config_dir}/isolated.conf"
   rmdir "${config_dir}" 2>/dev/null || true
+  # appmotel's copy, made by deploy-key before the app was added isolated
+  remove_deploy_key "${app_name}"
   log_msg "INFO" "Isolated app '${app_name}' and user ${APP_USER_PREFIX}${app_name} removed"
 }
 
@@ -3376,6 +3540,23 @@ cmd_add() {
     safe_rm_rf "${app_data_dir}" "cmd_add cleanup leftover"
   fi
 
+  # A deploy key made with `appmo deploy-key` means a private repo: clone over
+  # SSH with that key only. Must come before the HTTPS probe below, to which a
+  # private repo looks like a 404.
+  local deploy_key deploy_ssh_cmd=""
+  deploy_key=$(deploy_key_file "${app_name}")
+  if [[ -f "${deploy_key}" ]]; then
+    local deploy_ssh_url
+    if deploy_ssh_url=$(git_ssh_url "${github_url}"); then
+      github_url="${deploy_ssh_url}"
+      deploy_ssh_cmd=$(deploy_key_ssh_command "${deploy_key}")
+      export GIT_SSH_COMMAND="${deploy_ssh_cmd}"
+      log_msg "INFO" "Using deploy key ${deploy_key} for ${github_url}"
+    else
+      log_msg "WARN" "Deploy key ${deploy_key} exists but '${github_url}' has no SSH form; not using it"
+    fi
+  fi
+
   # Verify repository exists before attempting to clone (for HTTPS URLs only)
   # Skip this check for SSH URLs as they require authentication to test
   if [[ "${github_url}" =~ ^https:// ]]; then
@@ -3436,6 +3617,12 @@ cmd_add() {
       safe_rm_rf "${app_data_dir}" "cmd_add clone failed"
       die "Failed to clone repository: ${github_url}"
     fi
+  fi
+
+  # Pin the deploy key in the repo so later fetches (update, autopull) use it
+  if [[ -n "${deploy_ssh_cmd}" ]]; then
+    git -C "${repo_dir}" config core.sshCommand "${deploy_ssh_cmd}"
+    unset GIT_SSH_COMMAND
   fi
 
   # Determine the app working directory (subfolder or repo root)
@@ -3852,6 +4039,7 @@ cmd_remove() {
     safe_rm_rf "${config_dir}" "cmd_remove config"
   fi
 
+  remove_deploy_key "${app_name}"
   log_msg "INFO" "App '${app_name}' removed successfully"
 }
 
@@ -6192,7 +6380,7 @@ main() {
         refresh_app_list
         return
         ;;
-      status|start|stop|restart|update|check|logs|env|exec|backup|restore|backups|rollback|unpin|backup-verify)
+      status|start|stop|restart|update|check|logs|env|exec|backup|restore|backups|rollback|unpin|backup-verify|deploy-key)
         local rc=0
         run_appmo_as_app "$1" "${command}" "$@" || rc=$?
         case "${command}" in
@@ -6232,6 +6420,7 @@ main() {
     unpin) cmd_unpin "$@" ;;
     top) cmd_top "$@" ;;
     certs) cmd_certs "$@" ;;
+    deploy-key) cmd_deploy_key "$@" ;;
     self-update) cmd_self_update "$@" ;;
     skill) cmd_skill "$@" ;;
     -h|--help|help) usage ;;

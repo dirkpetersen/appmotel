@@ -52,6 +52,7 @@ appmo restart myapp           # also after every .env change
 appmo update myapp            # pull and deploy now (autopull does this every 2 min)
 appmo stop|start myapp
 appmo remove myapp            # keeps the .env as .env.backup for a later add
+appmo deploy-key myapp [url]  # private repo: read-only key for this repo only; run, add key on GitHub, run again
 
 # Inside the app (works for isolated apps too; runs in the repo folder, venv active)
 appmo exec myapp cat .env

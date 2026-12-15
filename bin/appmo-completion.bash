@@ -10,7 +10,7 @@ _appmo_completions() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
 
   # Main commands (rm/ls are hidden aliases for remove/list)
-  local commands="add isolate remove rm list ls status start stop restart update check autopull logs top env exec backup restore backups backup-verify rollback unpin certs self-update skill help"
+  local commands="add isolate remove rm list ls status start stop restart update check autopull logs top env exec backup restore backups backup-verify rollback unpin certs deploy-key self-update skill help"
 
   # App names: appmo keeps a readable list (the config dir is mode 700)
   local apps=""

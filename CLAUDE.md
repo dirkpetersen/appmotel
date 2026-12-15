@@ -145,6 +145,7 @@ appmo env <app> set < lines # Many KEY=VALUE lines from stdin, all or none
 appmo env <app> unset KEY...
 appmo exec <app> <cmd>      # Run command in app env
 appmo backup|restore|backups  # Backup management
+appmo deploy-key <app> [url]  # Read-only per-repo SSH key (~/.ssh/deploy_<app>), pinned via core.sshCommand; add picks it up
 appmo self-update           # Update CLI, Traefik, configs, propagate domain changes
 appmo skill                 # Install the appmotel skill into the caller's ~/.claude/skills (never elevates)
 ```

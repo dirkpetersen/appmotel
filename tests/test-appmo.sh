@@ -28,7 +28,8 @@ for fn in python_version_request parse_env_file create_traefik_config setup_app_
           rollback_target create_backup check_disk_space get_all_services get_app_unit_files verify_result \
           verify_backup safe_source_metadata safe_rm_rf check_crash_loop cert_end_epoch list_tls_certs cmd_logs \
           restore_backup restore_app_deps systemctl_stop find_file_up is_zensical_site \
-          save_app_metadata load_app_metadata is_multi_component parse_procfile; do
+          save_app_metadata load_app_metadata is_multi_component parse_procfile \
+          git_ssh_url deploy_key_settings_url deploy_key_file deploy_key_ssh_command; do
   # shellcheck source=/dev/null
   source <(sed -n "/^${fn}() {/,/^}/p" "${appmo}")
 done
@@ -503,6 +504,24 @@ printf 'tls:\n  certificates:\n    - certFile: %s\n      keyFile: %s\n' "${ops}/
 check "certs: file too"     "file|app1.example.org,www.example.org" "$(list_tls_certs "${ops}/acme.json" | head -n 1 | cut -f1,2 | tr '\t' '|')"
 echo '{}' > "${ops}/empty.json"; rm -f "${TRAEFIK_DYNAMIC_DIR}/tls-config.yaml"
 check "certs: none"         "" "$(list_tls_certs "${ops}/empty.json")"
+
+# --- deploy keys: the SSH URL lands in git config, metadata.conf and an ssh
+# command line, so anything but host:owner/repo must be refused
+check "deploy: github https"     "git@github.com:org/wiki.git"  "$(git_ssh_url https://github.com/org/wiki)"
+check "deploy: https .git slash" "git@github.com:org/wiki.git"  "$(git_ssh_url https://github.com/org/wiki.git/)"
+check "deploy: ssh kept"         "git@github.com:org/wiki.git"  "$(git_ssh_url git@github.com:org/wiki.git)"
+check "deploy: ssh no .git"      "git@github.com:org/wiki.git"  "$(git_ssh_url git@github.com:org/wiki)"
+check "deploy: gitlab subgroup"  "git@git.example.edu:grp/sub/app.git" "$(git_ssh_url https://git.example.edu/grp/sub/app)"
+for bad in "https://github.com/org" "http://github.com/org/wiki" "https://user@github.com/org/wiki" \
+           "https://github.com:8443/org/wiki" 'https://github.com/org/wi;ki' "https://github.com/org/wiki x" \
+           'git@github.com:org/$(id)' "org/wiki" ""; do
+  check "deploy: refuse ${bad:-empty}" "refused" "$(git_ssh_url "${bad}" || echo refused)"
+done
+check "deploy: github settings"  "https://github.com/org/wiki/settings/keys/new" "$(deploy_key_settings_url git@github.com:org/wiki.git)"
+check "deploy: other settings"   "https://git.example.edu/grp/app -> Settings > Repository > Deploy keys" "$(deploy_key_settings_url git@git.example.edu:grp/app.git)"
+APPMO_HOME="${work}/home"
+check "deploy: key path"         "${work}/home/.ssh/deploy_wiki" "$(deploy_key_file wiki)"
+check "deploy: key only"         "yes" "$([[ "$(deploy_key_ssh_command /k)" == *"-i /k -o IdentitiesOnly=yes -o BatchMode=yes"* ]] && echo yes)"
 
 echo
 if [[ ${failures} -gt 0 ]]; then

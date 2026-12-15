@@ -120,7 +120,8 @@ The backup from step 1 stays in appmotel's backup folder, and `isolate` prints i
 The app user has no GitHub access of its own.
 
 - **Public repo:** appmotel clones it over HTTPS. No key is copied.
-- **Private repo:** appmotel copies **its own GitHub SSH key** into `/home/a-<app>/.ssh/`. The app user can then read every repo that this key can read, not only its own. If that is not acceptable, use a separate deploy key for each repo. Until appmo supports that, you can put a deploy key in `/home/a-<app>/.ssh/` yourself and remove the copied key.
+- **Private repo with a deploy key (recommended):** run `appmo deploy-key <app> <url>` before `appmo add --isolated`. appmotel then copies only that key into `/home/a-<app>/.ssh/`, and the app user can read only its own repo. For an app that is already isolated, `appmo deploy-key <app>` creates the key in the app user's home; afterwards you can delete the copied appmotel key there.
+- **Private repo without a deploy key:** appmotel copies **its own GitHub SSH key** into `/home/a-<app>/.ssh/`. The app user can then read every repo that this key can read, not only its own.
 
 appmotel treats a repo as private when the GitHub API does not show it as public.
 
