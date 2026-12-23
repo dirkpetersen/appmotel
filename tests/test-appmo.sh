@@ -29,7 +29,9 @@ for fn in python_version_request parse_env_file create_traefik_config setup_app_
           verify_backup safe_source_metadata safe_rm_rf check_crash_loop cert_end_epoch list_tls_certs cmd_logs \
           restore_backup restore_app_deps systemctl_stop find_file_up is_zensical_site \
           save_app_metadata load_app_metadata is_multi_component parse_procfile \
-          git_ssh_url deploy_key_settings_url deploy_key_file deploy_key_ssh_command; do
+          git_ssh_url deploy_key_settings_url deploy_key_file deploy_key_ssh_command \
+          safe_cd pyproject_pip_args setup_python_env \
+          app_host update_app_domains app_exists is_isolated; do
   # shellcheck source=/dev/null
   source <(sed -n "/^${fn}() {/,/^}/p" "${appmo}")
 done
@@ -55,6 +57,36 @@ check "python: unsafe refused"  ""       "$(python_version_request "${work}/py/b
 PYTHON_VERSION="3.13"
 check "python: global default"  "3.13"   "$(python_version_request "${work}/py/none")"
 
+# --- setup_python_env: requirements.txt first, else [project] of pyproject.toml
+# Prints the pip arguments (joined by |), "none" without a .venv
+python_env_pip() {
+  (
+    create_venv() { mkdir -p .venv/bin; : > .venv/bin/activate; }
+    pip() { [[ "$*" == *--upgrade* ]] || (IFS='|'; echo "$*" > pip.log); }
+    setup_python_env "$1" >/dev/null 2>&1 || { echo "failed"; exit 0; }
+    if [[ -f "$1/pip.log" ]]; then cat "$1/pip.log"
+    elif [[ -d "$1/.venv" ]]; then echo "venv only"
+    else echo "none"; fi
+  )
+}
+mkdir -p "${work}/pyenv"/{req,deps,build,dynamic,empty,tool,broken,neither}
+echo flask > "${work}/pyenv/req/requirements.txt"
+printf '[project]\nname = "x"\ndependencies = [\n  "flask>=3",\n  "tomli; python_version < \x273.11\x27",\n]\n' > "${work}/pyenv/deps/pyproject.toml"
+cp "${work}/pyenv/deps/pyproject.toml" "${work}/pyenv/req/"
+printf '[build-system]\nrequires = ["setuptools"]\n[project]\nname = "x"\n' > "${work}/pyenv/build/pyproject.toml"
+printf '[project]\nname = "x"\ndynamic = ["dependencies"]\n' > "${work}/pyenv/dynamic/pyproject.toml"
+printf '[project]\nname = "x"\n' > "${work}/pyenv/empty/pyproject.toml"
+printf '[tool.ruff]\nline-length = 100\n' > "${work}/pyenv/tool/pyproject.toml"
+printf '[project]\nname = \n' > "${work}/pyenv/broken/pyproject.toml"
+check "pyenv: requirements.txt wins"  "install|-r|requirements.txt" "$(python_env_pip "${work}/pyenv/req")"
+check "pyenv: pyproject dependencies" "install|flask>=3|tomli; python_version < '3.11'" "$(python_env_pip "${work}/pyenv/deps")"
+check "pyenv: build-system"           "install|--editable|." "$(python_env_pip "${work}/pyenv/build")"
+check "pyenv: dynamic dependencies"   "install|--editable|." "$(python_env_pip "${work}/pyenv/dynamic")"
+check "pyenv: no dependencies"        "venv only" "$(python_env_pip "${work}/pyenv/empty")"
+check "pyenv: tool settings only"     "none"      "$(python_env_pip "${work}/pyenv/tool")"
+check "pyenv: broken pyproject"       "failed"    "$(python_env_pip "${work}/pyenv/broken")"
+check "pyenv: no Python files"        "none"      "$(python_env_pip "${work}/pyenv/neither")"
+
 # --- create_traefik_config: values from the app .env must not change the YAML
 yaml="${TRAEFIK_DYNAMIC_DIR}/demo.yaml"
 printf 'RATE_LIMIT_AVG=1, foo: bar\nRATE_LIMIT_BURST=abc\nHEALTH_CHECK_PATH=/h"x\n' > "${work}/evil.env"
@@ -74,6 +106,41 @@ LETSENCRYPT_MODE=dns create_traefik_config demo 12345 example.org "${work}/good.
 check "traefik: dns mode wildcard"  "1" "$(grep -c '\- "\*\.example\.org"$' "${yaml}")"
 check "traefik: dns mode main"      "1" "$(grep -c 'main: "example\.org"$' "${yaml}")"
 check "traefik: bad port refused"  "1" "$(create_traefik_config demo '1;x' example.org "${work}/good.env" && echo 0 || echo 1)"
+
+# --- ROOT_APP: one app at the base domain itself, all others below it
+routes="${work}/routes"
+route_host() { grep -oP 'Host\(`\K[^`]+' "${routes}/$1.yaml" | paste -sd' '; }
+check "root app: unset"      "demo.example.org"  "$(app_host demo example.org)"
+check "root app: empty"      "demo.example.org"  "$(ROOT_APP="" app_host demo example.org)"
+check "root app: base"       "example.org"       "$(ROOT_APP=demo app_host demo example.org)"
+check "root app: other app"  "other.example.org" "$(ROOT_APP=demo app_host other example.org)"
+echo 'ROOT_APP=demo' > "${work}/claim.env"
+create_traefik_config demo 12345 example.org "${work}/claim.env"
+check "root app: app .env cannot claim it" "1" "$(grep -c 'Host(`demo\.example\.org`)' "${yaml}")"
+ROOT_APP=demo create_traefik_config demo 12345 example.org
+check "root app: route"      "1" "$(grep -c 'Host(`example\.org`)' "${yaml}")"
+
+# update_app_domains (self-update): app routes follow ROOT_APP and BASE_DOMAIN,
+# a hand-made route for the base domain stays
+domains_after() {
+  (
+    TRAEFIK_DYNAMIC_DIR="${routes}"; APPS_CONFIG_DIR="${work}/routes-cfg"
+    ROOT_APP="$1"; BASE_DOMAIN="$2"
+    update_app_domains
+  )
+  echo "$(route_host main)|$(route_host other)|$(route_host manual)"
+}
+mkdir -p "${routes}" "${work}/routes-cfg"/{main,other}
+touch "${work}/routes-cfg"/{main,other}/metadata.conf
+echo 'rule: "Host(`main.a.org`)"' > "${routes}/main.yaml"
+echo 'rule: "Host(`other.a.org`)"' > "${routes}/other.yaml"
+echo 'rule: "Host(`a.org`)"' > "${routes}/manual.yaml"
+check "domains: no change"        "main.a.org|other.a.org|a.org" "$(domains_after "" a.org)"
+check "domains: ROOT_APP set"     "a.org|other.a.org|a.org"      "$(domains_after main a.org)"
+check "domains: stable"           "a.org|other.a.org|a.org"      "$(domains_after main a.org)"
+check "domains: ROOT_APP moved"   "main.a.org|a.org|a.org"       "$(domains_after other a.org)"
+echo 'rule: "Host(`x.a.org`)"' > "${routes}/manual.yaml"
+check "domains: new BASE_DOMAIN"  "b.net|other.b.net|x.b.net"    "$(domains_after main b.net)"
 
 # --- setup_app_env_file: a subfolder app does not get a parent's template
 APPS_CONFIG_DIR="${work}/cfg"; APPS_DATA_DIR="${work}/data"

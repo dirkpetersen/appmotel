@@ -108,7 +108,7 @@ Restart Claude Code afterwards.
 ## Where things are
 
 ```
-/home/appmotel/.config/appmotel/.env              # global config (BASE_DOMAIN, TLS, OPERATOR_USERS)
+/home/appmotel/.config/appmotel/.env              # global config (BASE_DOMAIN, ROOT_APP, TLS, OPERATOR_USERS)
 /home/appmotel/.config/appmotel/<app>/            # normal app: .env, metadata.conf
 /home/appmotel/.config/appmotel/<app>/isolated.conf   # isolated app: only user and port
 /home/a-<app>/.config/appmotel/<app>/             # isolated app: .env, metadata.conf
