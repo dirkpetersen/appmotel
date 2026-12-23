@@ -9,6 +9,7 @@ If `/etc/letsencrypt/live/<name>/` holds a certificate for exactly `*.BASE_DOMAI
 - `install.sh` finds it and writes `~/.config/traefik/dynamic/tls-config.yaml`, which makes it Traefik's default certificate. App routes then use `tls: {}`.
 - A certificate for a different domain is never used. For example, with `BASE_DOMAIN=apps.example.edu`, a certificate for `*.other.example.edu` or `*.example.edu` is ignored. (`*.example.edu` does not cover `x.apps.example.edu`, because a wildcard covers only one label.)
 - appmotel must be able to read the key. `install.sh` gives the `ssl-cert` group read access, and `/usr/local/bin/appmotel-fix-certs` does it again after a change.
+- With `ROOT_APP` (an app at `BASE_DOMAIN` itself), the certificate must also name `BASE_DOMAIN`, because the wildcard does not cover it: add `-d apps.example.edu` to the certbot command below.
 - Renewal is certbot's job. `install.sh` installs a certbot deploy hook that restarts Traefik after a renewal, because Traefik reads these files only once at start.
 - `appmo autopull` warns in the log 14 days before the certificate expires (`TLS_EXPIRY_WARN_DAYS`).
 

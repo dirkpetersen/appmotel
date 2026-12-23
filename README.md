@@ -356,6 +356,23 @@ AWS_REGION="us-west-2"
 
 On a new install with no such wildcard certificate, `install.sh` sets `USE_LETSENCRYPT=yes` by itself when no other program uses port 80, and an active ufw or firewalld allows it. It cannot see outside firewalls (such as an AWS security group). If those block port 80, Traefik only logs failed Let's Encrypt attempts. `LETSENCRYPT_EMAIL` is optional; Let's Encrypt rejects `example.com` addresses.
 
+#### An app at the base domain itself
+
+Apps are served at `https://<app>.BASE_DOMAIN`. One app can have `https://BASE_DOMAIN` instead, for example the main site of the server. Name it in `/home/appmotel/.config/appmotel/.env`:
+
+```bash
+ROOT_APP="myapp"
+```
+
+Then run `appmo self-update`, or `appmo add myapp ...` if the app does not exist yet.
+
+- The app moves: it no longer answers at `https://myapp.BASE_DOMAIN`. All other apps keep their address.
+- `BASE_DOMAIN` needs its own DNS record. A wildcard record `*.BASE_DOMAIN` does not cover it.
+- A wildcard certificate from certbot must also name `BASE_DOMAIN` (`-d '*.apps.example.edu' -d apps.example.edu`). Let's Encrypt through Traefik does this by itself.
+- Only the global `.env` counts. An app cannot take the base domain with its own `.env`.
+- Remove any route for `BASE_DOMAIN` that you made by hand in `~/.config/traefik/dynamic/`, or Traefik has two routes for one address.
+- To undo it, delete the line and run `appmo self-update`.
+
 #### Servers with more than one network card
 
 By default Traefik listens on ports 80 and 443 on **all** addresses of the server. If the server has a second network card, for example for a storage network, apps are then also reachable on that network. To listen on one address only, set it in `/home/appmotel/.config/appmotel/.env`:

@@ -67,7 +67,7 @@ See `.claude/skills/bash/SKILL.md` for full coding standards (associative arrays
 |------|---------|
 | `install.sh` | Main installer (root + user-level setup) |
 | `install-aws.sh` | EC2 deployment with Route53 DNS (wraps install.sh) |
-| `bin/appmo` | CLI tool for managing apps (~5000 lines); commands are `cmd_<name>` functions, dispatched by the `case` block at the end of the file |
+| `bin/appmo` | CLI tool for managing apps (~6400 lines); commands are `cmd_<name>` functions, dispatched by the `case` block at the end of the file |
 | `bin/appmo-completion.bash` | Shell completion for appmo (static command list) |
 | `bin/appmotel-fix-certs` | Root helper, installed to `/usr/local/bin`, that makes `/etc/letsencrypt` readable via the `ssl-cert` group; `appmotel` may run it via sudoers |
 | `templates/appmotel-autopull.*` | Systemd units for 2-minute git polling |
@@ -75,11 +75,15 @@ See `.claude/skills/bash/SKILL.md` for full coding standards (associative arrays
 | `.github/workflows/issue-auto-fix.yml` | Runs Claude Code (Bedrock) on each new issue and opens a `fix/issue-N` PR |
 | `examples/flask-hello/`, `examples/express-hello/`, `examples/zensical-wiki/` | Reference apps for testing |
 
-To add a CLI command: write `cmd_<name>`, add it to the dispatch `case` in `bin/appmo`, add it to `commands=` in `bin/appmo-completion.bash`, and add it to `APPMO_LOCAL_COMMANDS` only if it must not elevate to `appmotel`.
+To add a CLI command: write `cmd_<name>`, add it to the dispatch `case` in `bin/appmo`, add it to `usage` and to `commands=` in `bin/appmo-completion.bash`, and add it to `APPMO_LOCAL_COMMANDS` only if it must not elevate to `appmotel`. `main()` has more lists that are easy to miss:
+
+- Per-app commands must be in the `is_isolated` `case`, or they run as `appmotel` instead of the app user and do not find an isolated app's files. If the command can change the app's port or rate limits, also add it to the `sync_isolated_traefik` list there.
+- Admin-only commands go in the list that is refused when `APPMO_ROLE=app`.
+- Commands that add or remove apps go in the final `refresh_app_list` list.
 
 ### Testing
 
-There is no full test suite. CI (`.github/workflows/test.yml`) runs `bash -n`, `shellcheck -S error` and `tests/test-appmo.sh` on every push and PR; run the same locally. `bash tests/test-appmo.sh` (no root needed) for the input checks that guard isolated apps (Traefik values, Python version requests, `appmotel-user` names). There is no per-test filter: to run one check, copy its lines into a scratch script that sources the functions it needs from `bin/appmo` (the script's own `sed -n "/^fn() {/,/^}/p"` pattern). Functional tests are manual, on a host with appmotel installed: deploy the example apps and follow `docs/TESTING.md` (clean install, idempotency re-run, per-runtime deploys, CLI commands).
+There is no full test suite. CI (`.github/workflows/test.yml`) runs `bash -n`, `shellcheck -S error` and `tests/test-appmo.sh` on every push and PR; run the same locally. `bash tests/test-appmo.sh` (no root needed) covers input validation (Traefik values, `.env` get/set, `appmotel-user` names, sudoers) and operations (backups, rollback, jobs, crash loops, Procfile units, logs, certs, deploy keys). It cannot source `bin/appmo` (that would elevate), so it loads single functions by name: when a tested function calls a new helper, add the helper to the `for fn in ...` list at the top. This needs `fn() {` and the closing `}` at column 0. There is no per-test filter: to run one check, copy its lines into a scratch script that sources the functions it needs from `bin/appmo` (the script's own `sed -n "/^fn() {/,/^}/p"` pattern). Functional tests are manual, on a host with appmotel installed: deploy the example apps and follow `docs/TESTING.md` (clean install, idempotency re-run, per-runtime deploys, CLI commands).
 
 ### Directory Structure (appmotel user)
 
@@ -111,21 +115,20 @@ Port range for app assignments: 10001–59999 (auto-assigned if not set in app `
 
 ### App Runtime Detection
 
-`bin/appmo` detects app type in this priority order (see `detect_app_type`):
+Dependency setup and the start command are decided separately. This is the order in `cmd_add`; for single apps that are not Zensical, `cmd_update` and `restore_app_deps` call the Python, Node.js and Go setup functions one after the other instead of stopping at the first match:
 
-1. **Zensical** — `zensical.toml` present and no `app.py`/`main.py`/`start.sh`/`Procfile` → installs `zensical` into `.venv`, runs `zensical build --clean` on every add/update/restore, serves `site/` with a built-in static server (`.venv/bin/appmotel-static-server`)
-2. **Go** — `go.mod` present → builds via `go build`, binary placed in `bin/`
-3. **Python** — `requirements.txt` or `pyproject.toml` → creates `.venv`, runs `app.py`
-4. **Node.js** — `package.json` → runs `npm install && npm start`
-5. **Procfile** — multiple named processes (e.g., `web:`, `worker:`) → one systemd service `appmotel-<app>-<process>` per process; only `web` is exposed via Traefik. The names go into metadata `PROCESSES` (not `SERVICES`, which means component folders: `is_multi_component`); `get_all_services` returns them, and for apps added before `PROCESSES` existed reads the Procfile
-6. **Binary** — executable in `bin/` directory
+1. **Components** — if `detect_components` finds more than one component folder (`frontend`, `backend`, ...), each gets its own setup and unit (`docs/MULTI-COMPONENT.md`). The rest of this list is for single apps.
+2. **Setup** (first match): Zensical (`is_zensical_site`: `zensical.toml` and no `start.sh`/`app.py`/`main.py`/`Procfile`; runs `zensical build --clean` on every add/update/restore) → `go.mod` (`go build` into `bin/`) → `requirements.txt`/`pyproject.toml` (`.venv`; `requirements.txt` wins; a `pyproject.toml` counts only with a `[project]` table, and the project itself is installed only if it has a `[build-system]` or dynamic dependencies) → `package.json`. Then the app's install script, if any.
+3. **Procfile** — if present, it replaces the start command detection: one systemd service `appmotel-<app>-<process>` per process; only `web` is exposed via Traefik. The names go into metadata `PROCESSES` (not `SERVICES`, which means component folders: `is_multi_component`); `get_all_services` returns them, and for apps added before `PROCESSES` existed reads the Procfile
+4. **Start command** (`detect_app_type`, first match): `start.sh` → Zensical (static server `.venv/bin/appmotel-static-server`) → Go binary → Python file (`app.py`, `main.py`, `<repo>.py`, `*<repo>*.py`, or the only `.py` file) → `npm start` → the single executable in `bin/`
 
 For subfolder deploys (`appmo add app repo/tree/main/subdir`), dependency files are searched upward to the repo root. The `.env` template (`.env.default`, `.env.example`, ...) is taken from the subfolder only (`setup_app_env_file`); the appmotel repo's own root `.env.default` is the global config template and must never become an app `.env`.
 
 ### appmo CLI Commands
 
 ```bash
-appmo add <app> <url|user/repo> [branch]  # Deploy (supports GitHub tree URLs for subfolders)
+appmo add [--isolated] <app> <url|user/repo> [branch]  # Deploy (supports GitHub tree URLs for subfolders)
+appmo isolate <app>         # Move an existing app to its own user a-<app>
 appmo remove|rm <app>       # Remove app (backs up .env)
 appmo list|ls               # List all apps
 appmo status [app]          # Show status
@@ -153,6 +156,7 @@ appmo skill                 # Install the appmotel skill into the caller's ~/.cl
 ### Global `.env` Settings (`~/.config/appmotel/.env`)
 
 - `BASE_DOMAIN=dev-ai.example.edu` — Primary domain for all apps (`app.BASE_DOMAIN`)
+- `ROOT_APP=myapp` — Optional: this app is served at `BASE_DOMAIN` itself, not at `<app>.BASE_DOMAIN`. Always get an app's host name from `app_host <app> <base_domain>`. Applied by `appmo self-update`, which also refreshes the copy of the global settings that isolated apps' users have (`write_app_user_globals`)
 - `OPERATOR_USERS=apps` — Who may control the appmotel user via sudoers (users, `%groups`, or `ALL` for every user). The group `appmotel-ops` (created by `sudo bash install.sh`) is always added. Applied by `sudo bash install.sh`; unset keeps an existing `ALL` grant, else `apps`
 - `APPMOTEL_BIND_IP=192.0.2.40` — Optional: Traefik listens on this IP only for ports 80/443 (second NIC). Unset keeps an IP that `traefik.yaml` already binds to (`resolve_bind_ip` in `install.sh`); empty means all addresses. Not named `TRAEFIK_*`, because Traefik reads such env vars as its own config
 - `REDIRECT_BASE_DOMAIN=old.example.edu` — Optional: 308 permanent redirect from old domain to `BASE_DOMAIN`. When set, `appmo self-update` generates a single Traefik catch-all config that redirects `*.old.example.edu` → `*.BASE_DOMAIN`
@@ -228,6 +232,8 @@ During each autopull cycle, appmotel scans app logs for errors. If `claude` (Cla
 
 - **[docs/AUTO-DEBUG.md](docs/AUTO-DEBUG.md)** — Automated error detection and GitHub issue filing
 - **[docs/MULTI-COMPONENT.md](docs/MULTI-COMPONENT.md)** — Multi-component app deployment
+- **[docs/ISOLATED-APPS.md](docs/ISOLATED-APPS.md)** — Apps that run as their own Linux user
+- **[docs/TLS-CERTIFICATES.md](docs/TLS-CERTIFICATES.md)** — TLS certificate setup
 - **[docs/ENV-MANAGEMENT.md](docs/ENV-MANAGEMENT.md)** — Environment variable and .env file management
 - **[docs/DEV-SETUP.md](docs/DEV-SETUP.md)** — Development environment setup and permission model
 - **[docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)** — Architecture and design decisions
