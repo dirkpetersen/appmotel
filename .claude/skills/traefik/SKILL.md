@@ -116,6 +116,8 @@ http:
           timeout: 5s
 ```
 
+`appmo` writes these files. For the app named in `ROOT_APP` (global `.env`), the rule is ``Host(`yourdomain.edu`)``, the base domain itself. Do not add a second route by hand for that host name: Traefik would have two routes for one address.
+
 ## Systemd Service
 
 File: `/etc/systemd/system/traefik-appmotel.service`

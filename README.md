@@ -98,6 +98,8 @@ This installs everything under `/home/appmotel` and starts the necessary service
 
 **Step 3: Allow people to use `appmo` (as root)**
 
+Step 1 prints these commands at its end, and which app will get `https://BASE_DOMAIN` (see [An app at the base domain itself](#an-app-at-the-base-domain-itself)).
+
 > 👉 Which group is right for a person? See the table **[Users and operators: who is who](#users-and-operators-who-is-who)**.
 
 Step 1 creates two groups: `appmotel-users` for people who deploy apps, and `appmotel-ops` for the admins of appmotel itself. Members of `appmotel-users` may run the `appmo` command, and nothing else, as the `appmotel` user. They type `appmo ...` directly; `sudo -u appmotel` is not needed. Add each person once:
@@ -185,6 +187,7 @@ appmo status myapp
 appmo logs myapp
 
 # Your app is now live at: https://myapp.apps.yourdomain.edu
+# (first app without a wildcard certificate: https://apps.yourdomain.edu)
 ```
 
 ## Usage
@@ -358,7 +361,11 @@ On a new install with no such wildcard certificate, `install.sh` sets `USE_LETSE
 
 #### An app at the base domain itself
 
-Apps are served at `https://<app>.BASE_DOMAIN`. One app can have `https://BASE_DOMAIN` instead, for example the main site of the server. Name it in `/home/appmotel/.config/appmotel/.env`:
+Apps are served at `https://<app>.BASE_DOMAIN`. One app, the root app, can have `https://BASE_DOMAIN` instead.
+
+**Default:** if there is no wildcard certificate for `*.BASE_DOMAIN` (from certbot, or Let's Encrypt with `LETSENCRYPT_MODE="dns"`), the first app you add becomes the root app. A server with one DNS name then works without more DNS records. `appmo add` saves the choice as `ROOT_APP`. An app that already exists is never moved, and a route for `BASE_DOMAIN` that you made by hand turns the default off. When you remove the last app, `ROOT_APP` is cleared, and the next first app gets the base domain.
+
+With a wildcard certificate there is no root app unless you choose one. To choose it yourself, name it in `/home/appmotel/.config/appmotel/.env`:
 
 ```bash
 ROOT_APP="myapp"
@@ -371,7 +378,7 @@ Then run `appmo self-update`, or `appmo add myapp ...` if the app does not exist
 - A wildcard certificate from certbot must also name `BASE_DOMAIN` (`-d '*.apps.example.edu' -d apps.example.edu`). Let's Encrypt through Traefik does this by itself.
 - Only the global `.env` counts. An app cannot take the base domain with its own `.env`.
 - Remove any route for `BASE_DOMAIN` that you made by hand in `~/.config/traefik/dynamic/`, or Traefik has two routes for one address.
-- To undo it, delete the line and run `appmo self-update`.
+- For no root app, set `ROOT_APP=""` and run `appmo self-update`. This also turns the default off.
 
 #### Servers with more than one network card
 

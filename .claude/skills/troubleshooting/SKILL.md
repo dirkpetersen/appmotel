@@ -15,6 +15,8 @@ description: Common Appmotel issues including Traefik 404 errors, certificate pe
 - Traefik returns `404 page not found` for HTTPS requests
 - Logs show: "Serving default certificate for request: domain"
 
+**Check the host name first:** the app named in `ROOT_APP` (the first app, if there is no wildcard certificate) answers only at `BASE_DOMAIN`, not at `<app>.BASE_DOMAIN`. `appmo list` shows the right URL.
+
 **Root Causes:**
 1. TLS configuration in wrong location (static config instead of dynamic)
 2. Router TLS section has incorrect syntax (`tls:` instead of `tls: {}`)

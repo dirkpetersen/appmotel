@@ -31,7 +31,8 @@ for fn in python_version_request parse_env_file create_traefik_config setup_app_
           save_app_metadata load_app_metadata is_multi_component parse_procfile \
           git_ssh_url deploy_key_settings_url deploy_key_file deploy_key_ssh_command \
           safe_cd pyproject_pip_args setup_python_env \
-          app_host update_app_domains app_exists is_isolated; do
+          app_host update_app_domains app_exists is_isolated \
+          has_wildcard_cert any_app_exists choose_default_root_app save_default_root_app forget_root_app; do
   # shellcheck source=/dev/null
   source <(sed -n "/^${fn}() {/,/^}/p" "${appmo}")
 done
@@ -141,6 +142,56 @@ check "domains: stable"           "a.org|other.a.org|a.org"      "$(domains_afte
 check "domains: ROOT_APP moved"   "main.a.org|a.org|a.org"       "$(domains_after other a.org)"
 echo 'rule: "Host(`x.a.org`)"' > "${routes}/manual.yaml"
 check "domains: new BASE_DOMAIN"  "b.net|other.b.net|x.b.net"    "$(domains_after main b.net)"
+
+# --- default ROOT_APP: the first app, if there is no wildcard certificate
+# Each check runs in a subshell with its own dirs. $1 = commands to prepare it.
+root_default() {
+  (
+    d=$(mktemp -d "${work}/rd.XXXXXX")
+    TRAEFIK_DYNAMIC_DIR="${d}/dyn"; APPS_CONFIG_DIR="${d}/cfg"; APPMOTEL_ENV_FILE="${d}/cfg/.env"
+    BASE_DOMAIN="a.org"; USE_LETSENCRYPT="yes"; LETSENCRYPT_MODE="http"
+    unset ROOT_APP
+    mkdir -p "${d}/dyn" "${d}/cfg"; echo 'TZ="UTC"' > "${APPMOTEL_ENV_FILE}"
+    eval "$1"
+    if choose_default_root_app first; then echo "first"; else echo "no"; fi
+  )
+}
+check "root default: first app"         "first" "$(root_default :)"
+check "root default: certbot wildcard"  "no" "$(root_default 'touch "${d}/dyn/tls-config.yaml"')"
+check "root default: ACME dns wildcard" "no" "$(root_default 'LETSENCRYPT_MODE=dns')"
+check "root default: dns mode, ACME off" "first" "$(root_default 'LETSENCRYPT_MODE=dns; USE_LETSENCRYPT=no')"
+check "root default: other app exists"  "no" "$(root_default 'mkdir "${d}/cfg/x"; touch "${d}/cfg/x/metadata.conf"')"
+check "root default: isolated app exists" "no" "$(root_default 'mkdir "${d}/cfg/x"; touch "${d}/cfg/x/isolated.conf"')"
+check "root default: removed app only"  "first" "$(root_default 'mkdir "${d}/cfg/x"; touch "${d}/cfg/x/.env.backup"')"
+check "root default: ROOT_APP empty"    "no" "$(root_default 'ROOT_APP=""')"
+check "root default: ROOT_APP set"      "no" "$(root_default 'ROOT_APP=other')"
+check "root default: hand-made route"   "no" "$(root_default 'echo "rule: \"Host(\`a.org\`)\"" > "${d}/dyn/hand.yaml"')"
+check "root default: not in app role"   "no" "$(root_default 'APPMO_ROLE=app')"
+root_saved() { root_default "ROOT_APP=first; save_default_root_app; $1; forget_root_app; tr '\\n' ' ' < \"\${APPMOTEL_ENV_FILE}\"; exit 0"; }
+check "root default: saved, then cleared" 'TZ="UTC" ' "$(root_saved :)"
+check "root default: kept, other app"   'TZ="UTC" ROOT_APP=first ' "$(root_saved 'mkdir "${d}/cfg/x"; touch "${d}/cfg/x/metadata.conf"')"
+check "root default: empty is kept"    'TZ="UTC" ROOT_APP= ' "$(root_saved 'ROOT_APP=""; env_set_value "${APPMOTEL_ENV_FILE}" ROOT_APP ""')"
+check "root default: kept, wildcard"    'TZ="UTC" ROOT_APP=first ' "$(root_saved 'touch "${d}/dyn/tls-config.yaml"')"
+
+# --- install.sh print_admin_guide: groups and ROOT_APP at the end of the root install
+# shellcheck source=/dev/null
+source <(sed -n "/^print_admin_guide() {/,/^}/p" "${repo_dir}/install.sh")
+guide() {
+  (
+    log_msg() { echo "$2"; }
+    APPMOTEL_HOME=/home/appmotel; APPMOTEL_USER=appmotel; BASE_DOMAIN=a.org; SUDO_USER="joe"
+    USE_LETSENCRYPT=yes; LETSENCRYPT_MODE=http; unset ROOT_APP
+    eval "$2"
+    print_admin_guide "$1"
+  )
+}
+check "guide: both groups"      "2" "$(guide "" : | grep -cE 'usermod -aG appmotel-(users|ops) joe$')"
+check "guide: root has no name" "2" "$(guide "" 'SUDO_USER=root' | grep -c 'usermod .* <user>$')"
+check "guide: no wildcard"      "1" "$(guide "" : | grep -c 'the first app you add gets https://a.org$')"
+check "guide: wildcard"         "1" "$(guide a.org : | grep -c '^Wildcard certificate found (a.org)')"
+check "guide: ACME dns"         "1" "$(guide "" 'LETSENCRYPT_MODE=dns' | grep -c '^Wildcard certificate found')"
+check "guide: ROOT_APP set"     "1" "$(guide "" 'ROOT_APP=site' | grep -c "'site' is served at https://a.org")"
+check "guide: ROOT_APP empty"   "1" "$(guide "" 'ROOT_APP=""' | grep -c 'no app is served')"
 
 # --- setup_app_env_file: a subfolder app does not get a parent's template
 APPS_CONFIG_DIR="${work}/cfg"; APPS_DATA_DIR="${work}/data"
