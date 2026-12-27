@@ -29,6 +29,9 @@ This is intended: an isolated app user may connect only to its own app port on t
 
 - **404 right after a deploy:** Traefik loads a new route about 1 second after it is written. Try again.
 - **404 later:** the route is missing. `appmo list` must show the app. Run `appmo restart myapp`, which rebuilds the route of an isolated app.
+- **404 at `<app>.<BASE_DOMAIN>`, but the app runs:** it may be the `ROOT_APP`, which answers only at `https://<BASE_DOMAIN>`. Check the URL in `appmo list`.
+- **404 at `<BASE_DOMAIN>` itself:** no app is the `ROOT_APP`, or the named app does not exist (`appmo self-update` warns about that). After a change of `ROOT_APP`, run `appmo self-update`.
+- **Wrong app at `<BASE_DOMAIN>`:** a route made by hand in `~/.config/traefik/dynamic/` has the same host name. An operator must remove it.
 - **502 Bad Gateway:** Traefik has the route, but the app does not answer on its port. See "App does not start".
 
 ## Apps reachable on the wrong network (second NIC)
@@ -46,12 +49,14 @@ echo | openssl s_client -connect myapp.<BASE_DOMAIN>:443 -servername myapp.<BASE
 |---|---|
 | `CN=TRAEFIK DEFAULT CERT` | no certificate yet. Wait a few seconds (`dns` mode: up to 3 minutes). After 10 minutes autopull restarts Traefik once an hour to try again (log: `journalctl --user -u appmotel-autopull` as appmotel). If it stays in `http` mode, port 80 is probably closed from the internet |
 | `CN=myapp.<BASE_DOMAIN>` | Traefik's Let's Encrypt certificate for this app (`http` mode) |
+| `CN=<BASE_DOMAIN>` only | Let's Encrypt certificate for the `ROOT_APP` (`http` mode) |
 | `CN=<BASE_DOMAIN>` with `*.<BASE_DOMAIN>` | Traefik's wildcard certificate (`dns` mode, Route53) |
 | `CN=*.<BASE_DOMAIN>` | a certbot wildcard certificate from the sysadmin |
 
 - `appmo status` shows the expiry of a certbot certificate in its last line. Traefik renews its own certificates.
 - The Traefik log (operators only, group `appmotel-ops`): `sudo -u appmotel sudo journalctl -u traefik-appmotel -n 50 | grep -i acme`
 - A certbot certificate is only used if it is for exactly `*.<BASE_DOMAIN>`. Renewal is certbot's job (`sudo certbot certificates`, `sudo journalctl -u certbot`); a hook restarts Traefik after each renewal.
+- A wildcard does not cover `<BASE_DOMAIN>` itself. With a `ROOT_APP`, the certbot certificate must name both.
 - Full details: `docs/TLS-CERTIFICATES.md`.
 
 ## Git problems

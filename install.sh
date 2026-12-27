@@ -1420,6 +1420,52 @@ start_traefik_service() {
 # =============================================================================
 
 # -----------------------------------------------------------------------------
+# Function: print_admin_guide
+# Description: End of the root install: how to give people access and which app
+#   gets the base domain (ROOT_APP)
+# Parameters: $1 = name of the wildcard certificate, empty if there is none
+# -----------------------------------------------------------------------------
+print_admin_guide() {
+  local wildcard="$1"
+  local env_file="${APPMOTEL_HOME}/.config/appmotel/.env"
+  local domain="${BASE_DOMAIN:-apps.yourdomain.edu}"
+  local person="${SUDO_USER:-}"
+  if [[ -z "${person}" ]] || [[ "${person}" == "root" ]]; then
+    person="<user>"
+  fi
+  if [[ "${USE_LETSENCRYPT:-no}" == "yes" ]] && [[ "${LETSENCRYPT_MODE:-http}" == "dns" ]]; then
+    wildcard="${wildcard:-ACME dns mode}"
+  fi
+
+  log_msg "INFO" ""
+  log_msg "INFO" "--- Give people access (as root) ---"
+  log_msg "INFO" ""
+  log_msg "INFO" "Deploy and manage apps with 'appmo' (controls ALL apps, no root rights):"
+  log_msg "INFO" "  sudo usermod -aG appmotel-users ${person}"
+  log_msg "INFO" "Admins of appmotel itself (any command as ${APPMOTEL_USER}):"
+  log_msg "INFO" "  sudo usermod -aG appmotel-ops ${person}"
+  log_msg "INFO" "They must log in again afterwards. To remove access:"
+  log_msg "INFO" "  sudo gpasswd -d ${person} appmotel-users"
+  log_msg "INFO" ""
+  log_msg "INFO" "--- Which app gets https://${domain} (ROOT_APP) ---"
+  log_msg "INFO" ""
+  if [[ -n "${ROOT_APP:-}" ]]; then
+    log_msg "INFO" "ROOT_APP is set: the app '${ROOT_APP}' is served at https://${domain}"
+  elif [[ -v ROOT_APP ]]; then
+    log_msg "INFO" "ROOT_APP is empty: no app is served at https://${domain}"
+  elif [[ -n "${wildcard}" ]]; then
+    log_msg "INFO" "Wildcard certificate found (${wildcard}): every app gets https://<app>.${domain}"
+  else
+    log_msg "INFO" "No wildcard certificate: the first app you add gets https://${domain}"
+  fi
+  log_msg "INFO" "All other apps get https://<app>.${domain}; they need DNS for"
+  log_msg "INFO" "*.${domain} and a certificate that covers their name."
+  log_msg "INFO" "To choose the app yourself, edit ${env_file}:"
+  log_msg "INFO" "  ROOT_APP=\"myapp\"     # or ROOT_APP=\"\" for no app"
+  log_msg "INFO" "and then run: appmo self-update"
+}
+
+# -----------------------------------------------------------------------------
 # Function: install_as_root
 # Description: System-level installation only (requires root)
 # -----------------------------------------------------------------------------
@@ -1496,6 +1542,7 @@ install_as_root() {
   log_msg "INFO" "  sudo su - appmotel"
   log_msg "INFO" "  cd /path/to/appmotel"
   log_msg "INFO" "  bash install.sh"
+  print_admin_guide "${existing_cert}"
 }
 
 # -----------------------------------------------------------------------------

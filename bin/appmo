@@ -1285,6 +1285,7 @@ remove_isolated() {
   rmdir "${config_dir}" 2>/dev/null || true
   # appmotel's copy, made by deploy-key before the app was added isolated
   remove_deploy_key "${app_name}"
+  forget_root_app
   log_msg "INFO" "Isolated app '${app_name}' and user ${APP_USER_PREFIX}${app_name} removed"
 }
 
@@ -2781,6 +2782,66 @@ app_host() {
 }
 
 # -----------------------------------------------------------------------------
+# Function: has_wildcard_cert
+# Description: True if one certificate covers all of *.BASE_DOMAIN: a certbot
+#   one (install.sh then writes tls-config.yaml) or Let's Encrypt in dns mode
+# -----------------------------------------------------------------------------
+has_wildcard_cert() {
+  [[ -f "${TRAEFIK_DYNAMIC_DIR}/tls-config.yaml" ]] \
+    || [[ "${USE_LETSENCRYPT:-no}" == "yes" && "${LETSENCRYPT_MODE:-http}" == "dns" ]]
+}
+
+# -----------------------------------------------------------------------------
+# Function: any_app_exists
+# -----------------------------------------------------------------------------
+any_app_exists() {
+  [[ -n "$(find "${APPS_CONFIG_DIR}" -mindepth 2 -maxdepth 2 \
+    \( -name metadata.conf -o -name isolated.conf \) -print -quit 2>/dev/null)" ]]
+}
+
+# -----------------------------------------------------------------------------
+# Function: choose_default_root_app
+# Description: Without a wildcard certificate, the first app $1 of a server
+#   becomes ROOT_APP. Sets ROOT_APP for this run only; save_default_root_app
+#   writes it once the app is deployed. Never moves an existing app, and leaves
+#   alone a ROOT_APP that is set (ROOT_APP="" turns the default off) and a
+#   hand-made route for the base domain.
+# Returns: 0 if the app was chosen
+# -----------------------------------------------------------------------------
+choose_default_root_app() {
+  [[ "${APPMO_ROLE}" == "admin" ]] || return 1
+  [[ ! -v ROOT_APP ]] || return 1
+  ! has_wildcard_cert || return 1
+  ! any_app_exists || return 1
+  if grep -qsF "Host(\`${BASE_DOMAIN:-apps.example.edu}\`)" "${TRAEFIK_DYNAMIC_DIR}"/*.yaml; then
+    return 1
+  fi
+  ROOT_APP="$1"
+}
+
+save_default_root_app() {
+  env_set_value "${APPMOTEL_ENV_FILE}" ROOT_APP "${ROOT_APP}"
+  log_msg "INFO" "No wildcard certificate: '${ROOT_APP}' is the first app and gets https://${BASE_DOMAIN:-apps.example.edu} itself"
+  log_msg "INFO" "  (saved as ROOT_APP in ${APPMOTEL_ENV_FILE}; to use https://${ROOT_APP}.${BASE_DOMAIN:-apps.example.edu}"
+  log_msg "INFO" "  instead, set ROOT_APP=\"\" there and run: appmo self-update)"
+}
+
+# -----------------------------------------------------------------------------
+# Function: forget_root_app
+# Description: After the removal of the last app, drop ROOT_APP, so the next
+#   first app gets the base domain. ROOT_APP="" (no root app) stays, and so does
+#   any value with a wildcard certificate, where it is always somebody's choice.
+# -----------------------------------------------------------------------------
+forget_root_app() {
+  [[ "${APPMO_ROLE}" == "admin" && -n "${ROOT_APP:-}" ]] || return 0
+  ! has_wildcard_cert || return 0
+  ! any_app_exists || return 0
+  if env_unset_value "${APPMOTEL_ENV_FILE}" ROOT_APP; then
+    log_msg "INFO" "ROOT_APP cleared: the next app you add gets https://${BASE_DOMAIN:-apps.example.edu}"
+  fi
+}
+
+# -----------------------------------------------------------------------------
 # Function: create_traefik_config
 # Description: Creates Traefik dynamic configuration for app
 # -----------------------------------------------------------------------------
@@ -3537,9 +3598,15 @@ cmd_add() {
   # Validate app name first
   validate_app_name "${app_name}"
 
+  local default_root=false
+  if choose_default_root_app "${app_name}"; then
+    default_root=true
+  fi
+
   if [[ "${isolated}" == "true" ]]; then
     [[ "${APPMO_ROLE}" == "admin" ]] || die "--isolated must be run by appmotel or an operator"
     add_isolated "$@"
+    [[ "${default_root}" == "false" ]] || save_default_root_app
     return
   fi
 
@@ -4032,6 +4099,8 @@ cmd_add() {
   log_msg "INFO" "Logs: appmo logs ${app_name}"
   log_msg "INFO" ""
 
+  [[ "${default_root}" == "false" ]] || save_default_root_app
+
   # In app role the Traefik route does not exist yet; appmotel adds it next
   [[ "${APPMO_ROLE}" == "app" ]] && return 0
 
@@ -4119,6 +4188,7 @@ cmd_remove() {
   fi
 
   remove_deploy_key "${app_name}"
+  forget_root_app
   log_msg "INFO" "App '${app_name}' removed successfully"
 }
 

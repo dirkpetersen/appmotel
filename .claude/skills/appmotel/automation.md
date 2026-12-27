@@ -20,7 +20,7 @@ sudo -u appmotel journalctl --user -u appmotel-autopull -n 50
 
 1. `appmo status`: all apps, Traefik, and the TLS certificate expiry
 2. `appmo logs <app> 100` for an app that is not `running`
-3. `curl -s -o /dev/null -w '%{http_code}\n' https://<app>.<BASE_DOMAIN>/`: 200 from outside
+3. `curl -s -o /dev/null -w '%{http_code}\n' https://<app>.<BASE_DOMAIN>/`: 200 from outside (the `ROOT_APP` is at `https://<BASE_DOMAIN>/`; `appmo list` shows every URL)
 4. `df -h /home`: disk space (each isolated app has its own home)
 5. `journalctl -t appmo --since today`: who changed what
 

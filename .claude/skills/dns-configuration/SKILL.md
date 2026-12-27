@@ -7,6 +7,8 @@ description: DNS configuration options and best practices for Appmotel applicati
 
 Appmotel assigns each app a subdomain under `BASE_DOMAIN`. For example, `BASE_DOMAIN=apps.yourdomain.edu` makes `myapp` accessible at `myapp.apps.yourdomain.edu`.
 
+**One app at `BASE_DOMAIN` itself (`ROOT_APP`):** this app is at `https://apps.yourdomain.edu`. Without a wildcard certificate, the first app added gets this address by default. It needs an A record for `apps.yourdomain.edu`; the wildcard record `*.apps.yourdomain.edu` does not cover that name. A server with a single DNS name can therefore run one app without any more DNS work.
+
 ## Option 1: AWS Route53 Automatic DNS (Best for AWS)
 
 Use `install-aws.sh` — handles everything automatically:
@@ -80,6 +82,7 @@ sudo systemctl restart traefik-appmotel
 appmo add myapp https://github.com/username/repo main
 
 # 4. Test
+# (first app without a wildcard certificate: use apps.yourdomain.edu)
 dig myapp.apps.yourdomain.edu
 curl -v https://myapp.apps.yourdomain.edu
 ```

@@ -73,6 +73,14 @@ appmo self-update
 
 `appmo self-update` does not change sudo rules or groups. If an upgrade adds rights, a sysadmin must also run `sudo bash install.sh` from a checkout of the new version.
 
+## Which address an app gets
+
+- Normally `https://<app>.<BASE_DOMAIN>`. The app named in `ROOT_APP` (global `.env`) gets `https://<BASE_DOMAIN>` itself, and does **not** answer at `<app>.<BASE_DOMAIN>`.
+- **Default:** without a wildcard certificate for `*.<BASE_DOMAIN>`, the first app added to a server becomes `ROOT_APP`. `appmo add` says so and saves it. Existing apps are never moved.
+- Do not build the URL from the app name. Read it from the `URL` column of `appmo list` or from `appmo status <app>`.
+- To choose another app, or none (`ROOT_APP=""`), an operator edits `/home/appmotel/.config/appmotel/.env` and runs `appmo self-update`. The old address of the app stops working, so ask the user first. `ROOT_APP` in an app's own `.env` does nothing.
+- Every other app needs DNS for its name (`*.<BASE_DOMAIN>` or its own record) and a certificate that covers it.
+
 ## Key patterns for Claude Code
 
 - **Non-interactive:** all of this runs without a password. `appmo env myapp` (no more words) opens an editor, so do not use it in automation. Read and change the `.env` like this:
